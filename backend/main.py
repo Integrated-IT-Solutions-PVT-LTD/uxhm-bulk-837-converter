@@ -260,7 +260,7 @@ async def upload_csv(file: UploadFile = File(...)):
     content = await file.read()
     
     try:
-        df = pd.read_csv(io.BytesIO(content), index_col=False)
+        df = pd.read_csv(io.BytesIO(content), index_col=False, dtype=str)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Failed to parse CSV: {str(e)}")
     
@@ -291,7 +291,7 @@ async def convert_to_edi(request: ConvertRequest):
         raise HTTPException(status_code=404, detail="File not found. Please upload again.")
     
     # Read the CSV
-    df = pd.read_csv(io.StringIO(generated_files[request.file_id]), index_col=False)
+    df = pd.read_csv(io.StringIO(generated_files[request.file_id]), index_col=False, dtype=str)
     
     # Use custom mapping or default
     mapping = request.mapping if request.mapping else DEFAULT_MAPPING

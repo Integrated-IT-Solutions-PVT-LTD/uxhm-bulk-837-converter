@@ -1,6 +1,8 @@
 # Bulk 837 Medical Claims Converter
 
-MVP for converting CSV data to X12 837P EDI format for medical billing.
+MVP for converting CSV data to X12 837P EDI format for medical billing. The `feat/837i-generator` branch also builds institutional (837I) files with `claim_type: "I"`.
+
+Server install and operation: [docs/INSTALL.md](docs/INSTALL.md).
 
 ## Quick Start
 

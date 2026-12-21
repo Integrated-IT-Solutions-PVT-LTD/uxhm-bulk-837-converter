@@ -1,0 +1,11 @@
+[Unit]
+Description=EDI converter (837 claim files)
+After=network.target
+
+[Service]
+WorkingDirectory=%h/edi-converter/backend
+ExecStart=%h/edi-converter/.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8001
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

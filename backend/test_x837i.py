@@ -39,6 +39,9 @@ def test_missing_data_is_refused_not_defaulted():
         ("diagnosis_code", "G8", "ICD-10"),
         ("type_of_bill", "817", "original_claim_number"),
         ("billing_provider_zip", "12207", "9-digit"),
+        ("quantity", "1~SE*1*0001", "quantity"),
+        ("charged_amount", "nan", "amount"),
+        ("charged_amount", "-5", "amount"),
         ("patient_status_code", "", "patient_status_code"),
     ],
 )
@@ -64,3 +67,10 @@ def test_file_passes_pyx12_structure_check(tmp_path):
     path.write_text(generate_837I(sample()))
     result = subprocess.run([str(validator), str(path)], capture_output=True, text=True)
     assert "OK" in result.stdout + result.stderr, result.stdout + result.stderr
+
+
+def test_control_characters_cannot_split_a_segment():
+    df = sample()
+    df.loc[0, "patient_last_name"] = "Doe\nHL*9*1*22*0~"
+    edi = generate_837I(df)
+    assert "\nHL*9*" not in edi

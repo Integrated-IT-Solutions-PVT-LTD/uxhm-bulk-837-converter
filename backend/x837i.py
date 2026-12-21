@@ -1,6 +1,7 @@
 import re
 import uuid
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 
 import pandas as pd
 
@@ -39,6 +40,7 @@ REQUIRED_COLUMNS = [
 
 ZIP_PLUS_FOUR_PATTERN = re.compile(r"^[0-9]{9}$")
 DIAGNOSIS_PATTERN = re.compile(r"^[A-TV-Z][0-9][0-9A-Z]{1,5}$")
+QUANTITY_PATTERN = re.compile(r"^[0-9]{1,8}(\.[0-9]{1,3})?$")
 TYPE_OF_BILL_PATTERN = re.compile(r"^[0-9]{3}$")
 REVENUE_CODE_PATTERN = re.compile(r"^[0-9]{4}$")
 DATE_FORMATS = ("%Y%m%d", "%Y-%m-%d", "%m/%d/%Y")
@@ -67,13 +69,16 @@ def _date(value, column):
 
 def _money(value, column):
     try:
-        return f"{float(value):.2f}"
-    except ValueError:
+        amount = Decimal(value)
+    except InvalidOperation:
         raise ClaimDataError(f"{column} '{value}' is not a valid amount")
+    if not amount.is_finite() or amount < 0 or amount >= Decimal("1000000000"):
+        raise ClaimDataError(f"{column} '{value}' is not a valid amount")
+    return f"{amount:.2f}"
 
 
 def _clean(value):
-    return re.sub(r"[*~:^]", " ", value).strip()
+    return re.sub(r"[*~:^\x00-\x1f\x7f]+", " ", value).strip()
 
 
 def _diagnoses(row):
@@ -96,6 +101,8 @@ def validate_row(row):
         raise ClaimDataError("billing_provider_zip must be a 9-digit ZIP")
     if not TYPE_OF_BILL_PATTERN.match(_text(row, "type_of_bill")):
         raise ClaimDataError("type_of_bill must be 3 digits")
+    if not QUANTITY_PATTERN.match(_text(row, "quantity")):
+        raise ClaimDataError("quantity must be a number")
     if not REVENUE_CODE_PATTERN.match(_text(row, "revenue_code")):
         raise ClaimDataError("revenue_code must be 4 digits")
     if _text(row, "type_of_bill")[2] in REPLACEMENT_FREQUENCIES and not _text(row, "original_claim_number"):
@@ -171,7 +178,7 @@ def generate_837I(df: pd.DataFrame) -> str:
             f"NM1*IL*1*{_clean(_text(row, 'patient_last_name'))}*{_clean(_text(row, 'patient_first_name'))}****MI*{_clean(_text(row, 'member_id'))}~",
             f"N3*{_clean(_text(row, 'patient_address'))}~",
             f"N4*{_clean(_text(row, 'patient_city'))}*{_clean(_text(row, 'patient_state'))}*{re.sub(r'[^0-9]', '', _text(row, 'patient_zip'))}~",
-            f"DMG*D8*{_date(_text(row, 'patient_dob'), 'patient_dob')}*{_text(row, 'patient_gender').upper()}~",
+            f"DMG*D8*{_date(_text(row, 'patient_dob'), 'patient_dob')}*{_clean(_text(row, 'patient_gender')).upper()}~",
             f"NM1*PR*2*{_clean(_text(row, 'receiver_name'))}*****PI*{_clean(_text(row, 'receiver_id'))}~",
             f"CLM*{claim_id}*{charge}***{bill_type[:2]}:A:{frequency}**A*Y*Y~",
             f"DTP*434*RD8*{from_date}-{through_date}~",
@@ -192,7 +199,7 @@ def generate_837I(df: pd.DataFrame) -> str:
 
         seg += [
             f"LX*{position}~",
-            f"SV2*{_text(row, 'revenue_code')}*{procedure_field}*{charge}*UN*{_text(row, 'quantity')}~",
+            f"SV2*{_clean(_text(row, 'revenue_code'))}*{procedure_field}*{charge}*UN*{_clean(_text(row, 'quantity'))}~",
             f"DTP*472*D8*{from_date}~",
         ]
 

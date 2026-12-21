@@ -6,6 +6,9 @@ from decimal import Decimal, InvalidOperation
 import pandas as pd
 
 VERSION = "005010X223A2"
+RECEIVER_ID = "EMEDNYBAT"
+PAYER_NAME = "NYSDOH"
+PAYER_ID = "141797357"
 
 REQUIRED_COLUMNS = [
     "billing_provider_name",
@@ -18,8 +21,7 @@ REQUIRED_COLUMNS = [
     "submitter_name",
     "submitter_contact",
     "submitter_phone",
-    "receiver_name",
-    "receiver_id",
+    "etin",
     "member_id",
     "patient_first_name",
     "patient_last_name",
@@ -33,6 +35,7 @@ REQUIRED_COLUMNS = [
     "patient_status_code",
     "service_date",
     "revenue_code",
+    "rate_code",
     "quantity",
     "charged_amount",
     "diagnosis_code",
@@ -43,6 +46,10 @@ DIAGNOSIS_PATTERN = re.compile(r"^[A-TV-Z][0-9][0-9A-Z]{1,5}$")
 QUANTITY_PATTERN = re.compile(r"^[0-9]{1,8}(\.[0-9]{1,3})?$")
 TYPE_OF_BILL_PATTERN = re.compile(r"^[0-9]{3}$")
 REVENUE_CODE_PATTERN = re.compile(r"^[0-9]{4}$")
+RATE_CODE_PATTERN = re.compile(r"^[0-9]{4}$")
+FIPS_PATTERN = re.compile(r"^[0-9]{5}$")
+ETIN_PATTERN = re.compile(r"^[A-Za-z0-9]{1,15}$")
+USAGE_INDICATORS = ("T", "P")
 DATE_FORMATS = ("%Y%m%d", "%Y-%m-%d", "%m/%d/%Y")
 REPLACEMENT_FREQUENCIES = ("7", "8")
 
@@ -105,6 +112,14 @@ def validate_row(row):
         raise ClaimDataError("quantity must be a number")
     if not REVENUE_CODE_PATTERN.match(_text(row, "revenue_code")):
         raise ClaimDataError("revenue_code must be 4 digits")
+    if not RATE_CODE_PATTERN.match(_text(row, "rate_code")):
+        raise ClaimDataError("rate_code must be 4 digits")
+    if _text(row, "county_fips") and not FIPS_PATTERN.match(_text(row, "county_fips")):
+        raise ClaimDataError("county_fips must be 5 digits")
+    if not ETIN_PATTERN.match(_text(row, "etin")):
+        raise ClaimDataError("etin must be letters and digits only")
+    if _text(row, "usage_indicator") and _text(row, "usage_indicator").upper() not in USAGE_INDICATORS:
+        raise ClaimDataError("usage_indicator must be T or P")
     if _text(row, "type_of_bill")[2] in REPLACEMENT_FREQUENCIES and not _text(row, "original_claim_number"):
         raise ClaimDataError("original_claim_number is required for a replacement or void claim")
 
@@ -131,21 +146,21 @@ def generate_837I(df: pd.DataFrame) -> str:
     gs_control = str(uuid.uuid4().int)[:9].zfill(9)
     st_control = "0001"
 
-    sender = _clean(_text(first, "billing_provider_tax_id"))
-    receiver_id = _clean(_text(first, "receiver_id"))
+    sender = _clean(_text(first, "etin"))
+    usage_indicator = (_text(first, "usage_indicator") or "T").upper()
     tax_id = _clean(_text(first, "billing_provider_tax_id"))
     npi = _clean(_text(first, "billing_provider_npi"))
     taxonomy = _clean(_text(first, "billing_provider_taxonomy"))
 
     seg = [
-        f"ISA*00*{' ' * 10}*00*{' ' * 10}*ZZ*{sender.ljust(15)[:15]}*ZZ*{receiver_id.ljust(15)[:15]}"
-        f"*{short_date}*{time_str}*^*00501*{isa_control}*0*P*:~",
-        f"GS*HC*{sender}*{receiver_id}*{full_date}*{time_str}*{gs_control}*X*{VERSION}~",
+        f"ISA*00*{' ' * 10}*00*{' ' * 10}*ZZ*{sender.ljust(15)[:15]}*ZZ*{RECEIVER_ID.ljust(15)}"
+        f"*{short_date}*{time_str}*^*00501*{isa_control}*0*{usage_indicator}*:~",
+        f"GS*HC*{sender}*{RECEIVER_ID}*{full_date}*{time_str}*{gs_control}*X*{VERSION}~",
         f"ST*837*{st_control}*{VERSION}~",
         f"BHT*0019*00*{uuid.uuid4().hex[:16]}*{full_date}*{time_str}*CH~",
-        f"NM1*41*2*{_clean(_text(first, 'submitter_name'))}*****46*{tax_id}~",
+        f"NM1*41*2*{_clean(_text(first, 'submitter_name'))}*****46*{sender}~",
         f"PER*IC*{_clean(_text(first, 'submitter_contact'))}*TE*{re.sub(r'[^0-9]', '', _text(first, 'submitter_phone'))}~",
-        f"NM1*40*2*{_clean(_text(first, 'receiver_name'))}*****46*{receiver_id}~",
+        f"NM1*40*2*{PAYER_NAME}*****46*{PAYER_ID}~",
         "HL*1**20*1~",
     ]
     if taxonomy:
@@ -168,6 +183,12 @@ def generate_837I(df: pd.DataFrame) -> str:
         through_date = _date(_text(row, "service_date_through") or _text(row, "service_date"), "service_date_through")
         claim_id = _clean(_text(row, "patient_control_number")) or f"{isa_control[:6]}{position:04d}"
         principal, others = _diagnoses(row)
+        provider_id = _clean(_text(row, "provider_mmis_id"))
+        locator_code = _clean(_text(row, "locator_code"))
+        secondary_provider_reference = [f"REF*G2*{provider_id}{locator_code}~"] if provider_id and locator_code else []
+        value_codes = [f"BE:24:::{_text(row, 'rate_code')}"]
+        if _text(row, "county_fips"):
+            value_codes.append(f"BE:85:::{_text(row, 'county_fips')}")
         procedure = _clean(_text(row, "procedure_code"))
         modifier = _clean(_text(row, "modifier"))
         procedure_field = f"HC:{procedure}" + (f":{modifier}" if modifier else "") if procedure else ""
@@ -179,7 +200,8 @@ def generate_837I(df: pd.DataFrame) -> str:
             f"N3*{_clean(_text(row, 'patient_address'))}~",
             f"N4*{_clean(_text(row, 'patient_city'))}*{_clean(_text(row, 'patient_state'))}*{re.sub(r'[^0-9]', '', _text(row, 'patient_zip'))}~",
             f"DMG*D8*{_date(_text(row, 'patient_dob'), 'patient_dob')}*{_clean(_text(row, 'patient_gender')).upper()}~",
-            f"NM1*PR*2*{_clean(_text(row, 'receiver_name'))}*****PI*{_clean(_text(row, 'receiver_id'))}~",
+            f"NM1*PR*2*{PAYER_NAME}*****PI*{PAYER_ID}~",
+            *secondary_provider_reference,
             f"CLM*{claim_id}*{charge}***{bill_type[:2]}:A:{frequency}**A*Y*Y~",
             f"DTP*434*RD8*{from_date}-{through_date}~",
             f"CL1*{_clean(_text(row, 'admission_type_code'))}*{_clean(_text(row, 'admission_source_code'))}*{_clean(_text(row, 'patient_status_code'))}~",
@@ -189,6 +211,8 @@ def generate_837I(df: pd.DataFrame) -> str:
         seg.append(f"HI*ABK:{principal}~")
         if others:
             seg.append("HI*" + "*".join(f"ABF:{code}" for code in others[:11]) + "~")
+
+        seg.append("HI*" + "*".join(value_codes) + "~")
 
         attending_npi = _clean(_text(row, "attending_provider_npi"))
         if attending_npi:

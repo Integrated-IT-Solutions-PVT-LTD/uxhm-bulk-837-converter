@@ -10,6 +10,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 
+from x837i import ClaimDataError, generate_837I
+
 app = FastAPI(title="837 Converter API")
 
 # Enable CORS
@@ -60,6 +62,7 @@ DEFAULT_MAPPING = {
 class ConvertRequest(BaseModel):
     file_id: str
     mapping: Dict[str, str] = None
+    claim_type: str = "P"
 
 
 def generate_837P(df: pd.DataFrame, mapping: Dict[str, str] = None) -> str:
@@ -294,7 +297,12 @@ async def convert_to_edi(request: ConvertRequest):
     mapping = request.mapping if request.mapping else DEFAULT_MAPPING
     
     try:
-        edi_content = generate_837P(df, mapping)
+        if request.claim_type == "I":
+            edi_content = generate_837I(df)
+        else:
+            edi_content = generate_837P(df, mapping)
+    except ClaimDataError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to generate EDI: {str(e)}")
     
